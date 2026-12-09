@@ -415,7 +415,16 @@ func runConnect(cmd *cobra.Command, args []string) error {
 				AuthKey: tailnetKey,
 				Tags:    setup.TailscaleTags(),
 			}); err != nil {
-				progress.Warnf("Warning: %s did not join the tailnet: %v", resolved.SpriteName, err)
+				// An older guest fails this on every connect, and there is
+				// nothing to do about it short of upgrading the sprite, so
+				// it goes to the event log only rather than to the terminal.
+				if guestServicesCannotRestart(err) {
+					recordEvent(store.Event{Level: "warn", Source: "tailnet",
+						Message: fmt.Sprintf("%s did not join the tailnet: its guest runtime's services have no --restart", resolved.SpriteName),
+						Detail:  fmt.Sprint(err)})
+				} else {
+					progress.Warnf("Warning: %s did not join the tailnet: %v", resolved.SpriteName, err)
+				}
 			}
 			return nil
 		})
@@ -767,6 +776,17 @@ func setupWebServiceProxy(client *sprite.Client, spriteName string) error {
 	}
 
 	return nil
+}
+
+// guestServicesCannotRestart reports whether a tailnet join failed because the
+// sprite's guest runtime predates `services create --restart`, which the
+// tailscaled service needs to come back after a cold wake.
+//
+// It reads the error text because that is where the guest's answer already
+// is: JoinTailnet's error carries the guest output, and the guest says
+// "unknown option: --restart" and nothing more specific.
+func guestServicesCannotRestart(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "unknown option: --restart")
 }
 
 // startKeepWarmSentinel holds the sprite Active (via the hold heartbeat in
