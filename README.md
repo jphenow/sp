@@ -135,7 +135,7 @@ Sprites pause when idle. `sp` holds them Active with a heartbeat that runs on th
 | `--no-hold` | No hold; the sprite may pause while you're away. |
 | `sp keepalive <target> [variant] --for 2h` | Explicit hold for a fixed window, independent of any session. `--stop` releases it. |
 
-A newer hold replaces an older one on the same sprite.
+A sprite has one hold at a time, and a newer hold replaces an older one, with one exception: a session hold (the default, or `--keep-warm`) leaves a running hold alone if that hold lasts longer, so `sp keepalive . --for 3d` survives later connects and the sessions ending. An explicit `sp keepalive` always replaces the running hold, and `--stop` ends any hold.
 
 ---
 
