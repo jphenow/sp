@@ -126,7 +126,7 @@ sp rm owner/repo:scratch-idea       # destroy one; non-variants and pinned need 
 
 ### Keeping a sprite awake
 
-Sprites pause when idle. `sp` holds them Active through the sprite Tasks API with a heartbeat that runs on the sprite:
+Sprites pause when idle. `sp` holds them Active with a heartbeat that runs on the sprite, renewing a keep-awake lease on Sprites 2 sprites and a Tasks API task on classic ones:
 
 | Mode | Behavior |
 |------|----------|
@@ -240,7 +240,7 @@ pass the flag, because it means your credentials live on that sprite.
 
 The hub takes the hold, not the page. A phone browser is not a reliable heartbeat —
 iOS suspends background tabs, which would drop the hold exactly when you put the
-phone down mid-task. Holds use the same Tasks API heartbeat as `sp keepalive` and
+phone down mid-task. Holds use the same on-sprite heartbeat as `sp keepalive` and
 self-release at the deadline (`--hold-for`, default 1h).
 
 ---

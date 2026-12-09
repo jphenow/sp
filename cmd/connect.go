@@ -136,7 +136,7 @@ func init() {
 	connectCmd.Flags().BoolVar(&webProxy, "web-proxy", false, "enable reverse proxy in front of opencode (routes /opencode to opencode, /* to dev server)")
 	connectCmd.Flags().IntVar(&webDevPort, "web-dev-port", 0, "development server port for proxy fallthrough (requires --web-proxy)")
 	connectCmd.Flags().StringVar(&execCmd, "exec", "", "command to run instead of bash")
-	connectCmd.Flags().DurationVar(&keepWarmDur, "keep-warm", 0, "hold the sprite Active (Tasks API) for up to this duration after disconnect, exiting early if claude is idle for 60s (e.g. 1h, 30m). Default off. See also 'sp keepalive'.")
+	connectCmd.Flags().DurationVar(&keepWarmDur, "keep-warm", 0, "hold the sprite Active for up to this duration after disconnect, exiting early if claude is idle for 60s (e.g. 1h, 30m). Default off. See also 'sp keepalive'.")
 	connectCmd.Flags().BoolVar(&remoteControl, "remote-control", false, "launch Claude with Remote Control so the session can be joined from your phone/browser (claude.ai/code)")
 	connectCmd.Flags().BoolVar(&rcAlias, "rc", false, "alias for --remote-control")
 	connectCmd.Flags().BoolVar(&useSSH, "ssh", false, "attach over SSH instead of the sprite CLI's exec (correct window size, live resizing, ssh's own keepalive; not available for sprites whose name contains \"--\")")
@@ -769,10 +769,10 @@ func setupWebServiceProxy(client *sprite.Client, spriteName string) error {
 	return nil
 }
 
-// startKeepWarmSentinel holds the sprite Active (via the Tasks API heartbeat in
+// startKeepWarmSentinel holds the sprite Active (via the hold heartbeat in
 // keepalive.Start) for up to dur, exiting early once the tmux session has been
 // idle for ~60s. This replaces the older pane-hash-holds-a-connection hack: the
-// Tasks API keeps the sprite in the Active state directly, so the session's
+// hold keeps the sprite in the Active state directly, so the session's
 // connection doesn't drop and processes don't cold-die while you're working.
 // Idle-exit still stops the hold (and billing) when Claude reaches a prompt.
 func startKeepWarmSentinel(spriteName, org string, dur time.Duration) error {
