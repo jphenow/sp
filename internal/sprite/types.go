@@ -1,6 +1,9 @@
 package sprite
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Info represents a sprite as returned by the Sprites API.
 type Info struct {
@@ -21,9 +24,15 @@ type Info struct {
 
 // Config is the part of a sprite's configuration sp reads. Unset fields come
 // back absent, which means the server default applies.
+//
+// AutoIdle is kept raw because its type depends on the sprite: classic
+// sprites send a boolean, while Sprites 2 also accepts "warm" and "suspend"
+// and sends back whichever was set. Typed as a bool, one suspending sprite
+// made the whole list fail to parse, and every command that lists sprites
+// failed with it.
 type Config struct {
-	AutoIdle      *bool `json:"auto_idle"`
-	IdleTimeoutMS *int  `json:"idle_timeout_ms"`
+	AutoIdle      json.RawMessage `json:"auto_idle"`
+	IdleTimeoutMS *int            `json:"idle_timeout_ms"`
 }
 
 // URLSetting holds the authentication setting for a sprite's public URL.
