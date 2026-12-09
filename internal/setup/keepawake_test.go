@@ -119,6 +119,30 @@ func TestT3BusyProbe(t *testing.T) {
 		home := t3State(t, providerWith(t, watchdogChild), []string{"2026-11-22T20:41:41Z"})
 		wantBusy(t, home, false)
 	})
+	t.Run("subagent outlives its run", func(t *testing.T) {
+		home := t3State(t, providerWith(t, watchdogChild), []string{"2026-11-22T20:41:41Z"})
+		withSubagents(t, home, "completed", "running")
+		wantBusy(t, home, true)
+	})
+	t.Run("subagents settled", func(t *testing.T) {
+		home := t3State(t, providerWith(t, watchdogChild), []string{"2026-11-22T20:41:41Z"})
+		withSubagents(t, home, "completed", "interrupted", "failed", "cancelled")
+		wantBusy(t, home, false)
+	})
+}
+
+// withSubagents adds T3's subagent table to the state database under home,
+// with one subagent per status.
+func withSubagents(t *testing.T, home string, statuses ...string) {
+	t.Helper()
+	sql := "create table orchestration_v2_projection_subagents (subagent_id text, status text);"
+	for i, st := range statuses {
+		sql += fmt.Sprintf("insert into orchestration_v2_projection_subagents values ('s%d', '%s');", i, st)
+	}
+	db := filepath.Join(home, ".t3", "userdata", "statev2.sqlite")
+	if out, err := exec.Command("sqlite3", db, sql).CombinedOutput(); err != nil {
+		t.Fatalf("adding subagents: %v\n%s", err, out)
+	}
 }
 
 const (

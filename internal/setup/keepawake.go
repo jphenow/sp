@@ -28,10 +28,16 @@ const (
 	// the server is saturated, needs no project (threads can have none), and
 	// survives the server restarting underneath it.
 	//
-	// Either of two things counts as working, and neither is enough alone:
+	// Any of three things counts as working, and none is enough alone:
 	//
 	//   - A run T3 has started and not finished. That covers the model
 	//     thinking with no command running.
+	//   - A subagent T3 has not settled. A run that hands work to subagents
+	//     in the background finishes while they are still working, and they
+	//     work inside the provider process, so neither the run nor a child
+	//     process shows them. Measured: the hold released a minute after the
+	//     parent run finished, the sprite stopped, and the restart cut both
+	//     subagents off mid-research.
 	//   - A provider process with a child other than its watchdog. That covers
 	//     a command running -- including one the agent sent to the background,
 	//     which T3 records as finished the moment it is launched. An agent told
@@ -49,6 +55,10 @@ const (
 [ "$(sqlite3 -readonly -batch -noheader -list -init /dev/null \
   "$s/statev2.sqlite" '.timeout 2000' \
   'select count(*) from orchestration_v2_projection_runs where completed_at is null' \
+  2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
+[ "$(sqlite3 -readonly -batch -noheader -list -init /dev/null \
+  "$s/statev2.sqlite" '.timeout 2000' \
+  "select count(*) from orchestration_v2_projection_subagents where status in ('pending','starting','running','waiting')" \
   2>/dev/null)" -gt 0 ] 2>/dev/null && exit 0
 for f in "$s"/provider-processes/*.json; do
   [ -f "$f" ] || continue
