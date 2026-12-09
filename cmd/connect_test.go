@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +62,29 @@ func TestEnsureIdleTimeout(t *testing.T) {
 			}
 			if !strings.Contains(string(args), "-X PUT") {
 				t.Errorf("args = %s, want a PUT", args)
+			}
+		})
+	}
+}
+
+// TestGuestServicesCannotRestart checks which tailnet failures connect keeps
+// off the terminal: only the old-guest one, which repeats on every connect and
+// has no fix short of upgrading the sprite.
+func TestGuestServicesCannotRestart(t *testing.T) {
+	oldGuest := fmt.Errorf("starting sp-tailscaled on s: %w\nunknown option: --restart", errors.New("exit status 1"))
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"old guest", oldGuest, true},
+		{"old guest, wrapped again", fmt.Errorf("joining: %w", oldGuest), true},
+		{"other failure", errors.New("installing tailscale on s: exit status 1\ncurl: (6) could not resolve host"), false},
+		{"no error", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := guestServicesCannotRestart(tc.err); got != tc.want {
+				t.Fatalf("guestServicesCannotRestart = %v, want %v", got, tc.want)
 			}
 		})
 	}
