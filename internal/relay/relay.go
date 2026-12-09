@@ -14,6 +14,10 @@
 // session token there). Overwriting it hands T3 a request with no credential
 // at all. The edge honours the separate header only for organizations with
 // the target_header_routing feature on; without it the edge answers 302.
+//
+// The same feature lets the relay name the service in X-Sprite-Target rather
+// than in Host. That is what keeps the client's own Host on the request, which
+// T3 needs: it checks each login against the address the client used.
 package relay
 
 import (
@@ -107,6 +111,12 @@ func ServiceURL(sprite, org string) *url.URL {
 	}
 }
 
+// targetHeader returns the X-Sprite-Target value naming target's service: its
+// edge hostname without the edge's own domain.
+func targetHeader(target *url.URL) string {
+	return strings.TrimSuffix(target.Hostname(), ".sprites.app")
+}
+
 // Handler returns a reverse proxy to target that carries token as the Sprites
 // credential and waits out a sprite's wake rather than passing its 503 on.
 //
@@ -129,16 +139,25 @@ func handler(target *url.URL, token string, transport http.RoundTripper, wake wa
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
+	spriteTarget := targetHeader(target)
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
-			// SetURL also points Host at the target: the edge routes on Host,
-			// so it must be the service's own name, not the one the client
+			// SetURL points the connection at the edge. It also points Host
+			// there, which is put back below: the edge routes on
+			// X-Sprite-Target instead, so Host can stay the one the client
 			// dialed.
 			r.SetURL(target)
+			// The application has to see the address the client used. T3
+			// binds each login to the URL the client signed for, and checks
+			// that against the request it receives; with the edge's name in
+			// Host, every login through the relay was refused as an invalid
+			// credential.
+			r.Out.Host = r.In.Host
 			// A client choosing its own target would let anyone who can reach
 			// the relay spend its credential on any sprite the credential
-			// covers. Only the relay's routes decide where a request goes.
-			r.Out.Header.Del("X-Sprite-Target")
+			// covers. Only the relay's routes decide where a request goes, so
+			// whatever the client sent is replaced, never passed on.
+			r.Out.Header.Set("X-Sprite-Target", spriteTarget)
 			r.Out.Header.Set("X-Sprite-Authorization", "Bearer "+token)
 		},
 		Transport: &wakeRetry{next: transport, wakeTimings: wake},
