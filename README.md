@@ -422,6 +422,10 @@ Three things matter:
   credential as `X-Sprite-Authorization`, because T3 sends its own session
   token as `Authorization` and overwriting it leaves T3 with no credential.
   Without the feature the edge ignores the separate header and answers 302.
+  The same feature lets the relay name the sprite in `X-Sprite-Target` and
+  leave `Host` as the address the phone used. T3 checks each login against
+  that address, so with the edge's name in `Host` pairing fails with "The
+  environment credential is invalid."
 - **`--bind` is required.** The relay lends its credential to anything that can
   reach it, so it should listen on the tailnet address and nowhere else.
 

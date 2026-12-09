@@ -50,8 +50,8 @@ func TestAddress(t *testing.T) {
 }
 
 // TestHandlerHeaders checks what reaches the edge: the relay's credential in
-// its own header, the application's Authorization untouched, the edge's Host,
-// and no target the client chose.
+// its own header, the application's Authorization untouched, the Host the
+// client dialed, and the relay's target in place of any the client chose.
 func TestHandlerHeaders(t *testing.T) {
 	var got http.Header
 	var gotHost string
@@ -80,11 +80,20 @@ func TestHandlerHeaders(t *testing.T) {
 	if v := got.Get("X-Sprite-Authorization"); v != "Bearer relay-token" {
 		t.Errorf("X-Sprite-Authorization = %q, want the relay's own", v)
 	}
-	if v := got.Get("X-Sprite-Target"); v != "" {
-		t.Errorf("client-chosen X-Sprite-Target reached the edge: %q", v)
+	if v := got.Get("X-Sprite-Target"); v != targetHeader(target) {
+		t.Errorf("X-Sprite-Target = %q, want the relay's own %q", v, targetHeader(target))
 	}
-	if gotHost != target.Host {
-		t.Errorf("Host = %q, want the edge's %q", gotHost, target.Host)
+	if want := strings.TrimPrefix(relay.URL, "http://"); gotHost != want {
+		t.Errorf("Host = %q, want the one the client dialed, %q", gotHost, want)
+	}
+}
+
+// TestTargetHeader checks that a route's target names the service the way the
+// edge expects: the service, sprite, cluster and org, without the domain.
+func TestTargetHeader(t *testing.T) {
+	got := targetHeader(ServiceURL("my-sprite", "my-org"))
+	if want := "sp-t3--my-sprite--default--my-org"; got != want {
+		t.Errorf("targetHeader = %q, want %q", got, want)
 	}
 }
 
