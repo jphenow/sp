@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,11 +38,19 @@ const (
 	// because the relay's credential is minted for it and nothing else.
 	Service = "sp-t3"
 
-	// wakeTimeout bounds how long one request waits for a sprite to wake,
-	// and wakeInterval how often it asks. A warm sprite answers within a
-	// couple of seconds and a cold one within a few more.
-	wakeTimeout  = 30 * time.Second
-	wakeInterval = time.Second
+	// wakeTimeout bounds how long one request waits for a sprite to wake.
+	// It asks again after wakeFirstDelay, doubling up to wakeMaxDelay: a
+	// warm sprite answers within a couple of seconds, so the early retries
+	// are close together, and a cold one within a few more.
+	wakeTimeout    = 30 * time.Second
+	wakeFirstDelay = 500 * time.Millisecond
+	wakeMaxDelay   = 2 * time.Second
+
+	// maxReplayBody is the largest request body the relay holds on to so it
+	// can resend the request while a sprite wakes. T3's API requests are far
+	// smaller; anything larger is sent once, as it arrives, rather than
+	// buffered without bound.
+	maxReplayBody = 64 << 10
 )
 
 // Route maps a port on the relay to a sprite.
@@ -104,12 +113,19 @@ func ServiceURL(sprite, org string) *url.URL {
 // transport is the round tripper used to reach the edge; nil means the
 // default. Tests pass their own.
 func Handler(target *url.URL, token string, transport http.RoundTripper) http.Handler {
-	return handler(target, token, transport, wakeTimeout, wakeInterval)
+	return handler(target, token, transport, wakeTimings{wakeTimeout, wakeFirstDelay, wakeMaxDelay})
+}
+
+// wakeTimings is how long a request waits for a sprite to wake in all
+// (timeout), how long it waits before asking again the first time (first),
+// and the longest wait between asks as that doubles (max).
+type wakeTimings struct {
+	timeout, first, max time.Duration
 }
 
 // handler is Handler with the wake timings exposed, so tests can wait out a
 // wake in milliseconds.
-func handler(target *url.URL, token string, transport http.RoundTripper, timeout, interval time.Duration) http.Handler {
+func handler(target *url.URL, token string, transport http.RoundTripper, wake wakeTimings) http.Handler {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
@@ -125,49 +141,136 @@ func handler(target *url.URL, token string, transport http.RoundTripper, timeout
 			r.Out.Header.Del("X-Sprite-Target")
 			r.Out.Header.Set("X-Sprite-Authorization", "Bearer "+token)
 		},
-		Transport: &wakeRetry{next: transport, timeout: timeout, interval: interval},
+		Transport: &wakeRetry{next: transport, wakeTimings: wake},
 	}
 }
 
 // wakeRetry retries a request the edge answered with 503, which is what it
 // says while a sprite is waking. Without it, the first request after a sprite
 // sleeps fails, and a phone shows a failed attempt every time it reconnects.
+//
+// 503 is not the only answer a waking sprite gives. While it boots, the edge
+// can also answer 502 or 504, or the connection can fail outright, and T3's
+// phone app showed each of those as an error and a reconnect loop. Those are
+// retried too, but only for requests that cannot change anything (see
+// stillWaking), since unlike the edge's 503 they do not prove the request
+// never reached the application.
+//
+// It sits in the transport because that is the last point before the proxy
+// writes anything to the client: every retry happens before a byte of the
+// response, a WebSocket upgrade's included, has gone out.
 type wakeRetry struct {
-	next     http.RoundTripper
-	timeout  time.Duration
-	interval time.Duration
+	next http.RoundTripper
+	wakeTimings
 }
 
 // RoundTrip sends req, resending it while the edge reports the sprite waking
 // and the request is safe to send twice.
+//
+// A body is held in memory so it can be sent again, up to maxReplayBody. A
+// larger one is sent once, as it arrives, and its request is not retried.
 func (w *wakeRetry) RoundTrip(req *http.Request) (*http.Response, error) {
+	replay := true
+	var buf []byte
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.ContentLength > maxReplayBody {
+			replay = false
+		} else {
+			b, whole, err := bufferBody(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			if whole != nil {
+				replay = false
+				req = withBody(req, whole)
+			} else {
+				buf = b
+			}
+		}
+	}
+
 	start := time.Now()
+	delay := w.first
 	for tries := 1; ; tries++ {
-		resp, err := w.next.RoundTrip(req)
-		if err != nil || resp.StatusCode != http.StatusServiceUnavailable ||
-			!replayable(req) || time.Since(start) >= w.timeout {
-			if tries > 1 && err == nil && resp.StatusCode != http.StatusServiceUnavailable {
+		attempt := req
+		if buf != nil {
+			attempt = withBody(req, io.NopCloser(bytes.NewReader(buf)))
+		}
+		resp, err := w.next.RoundTrip(attempt)
+		left := w.timeout - time.Since(start)
+		if !replay || left <= 0 || !stillWaking(req, resp, err) {
+			if tries > 1 && err == nil && !wakingStatus(resp.StatusCode) {
 				log.Printf("%s woke after %s", req.URL.Host, time.Since(start).Round(100*time.Millisecond))
 			}
 			return resp, err
 		}
-		resp.Body.Close()
+		if resp != nil {
+			resp.Body.Close()
+		}
 		select {
 		case <-req.Context().Done():
 			return nil, req.Context().Err()
-		case <-time.After(w.interval):
+		case <-time.After(min(delay, left)):
 		}
+		delay = min(2*delay, w.max)
 	}
 }
 
-// replayable reports whether req can be sent again unchanged: a read with no
-// body. A request with a body cannot be resent once the first attempt has
-// consumed it, and one that changes something may already have done so.
-func replayable(req *http.Request) bool {
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		return false
+// stillWaking reports whether an attempt failed the way a request to a
+// waking sprite fails, and sending it again is safe.
+//
+// The edge's 503 means the request went no further than the edge, so any
+// request may be resent. A 502, a 504 or a failed round trip may come after
+// the application has seen the request, so only a request that cannot change
+// anything is resent -- except a failure to connect at all, which proves the
+// request was never sent.
+func stillWaking(req *http.Request, resp *http.Response, err error) bool {
+	safe := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
+	if err != nil {
+		var op *net.OpError
+		return safe || (errors.As(err, &op) && op.Op == "dial")
 	}
-	return req.Body == nil || req.Body == http.NoBody
+	switch resp.StatusCode {
+	case http.StatusServiceUnavailable:
+		return true
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		return safe
+	}
+	return false
+}
+
+// wakingStatus reports whether code is one a sprite's edge answers with
+// while the sprite wakes.
+func wakingStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+// bufferBody reads body into memory so it can be sent more than once. A body
+// of up to maxReplayBody comes back as buf, with body closed. A larger one
+// comes back as whole: a reader that yields what was read and then the rest
+// of body, for sending once.
+func bufferBody(body io.ReadCloser) (buf []byte, whole io.ReadCloser, err error) {
+	b, err := io.ReadAll(io.LimitReader(body, maxReplayBody+1))
+	if err != nil {
+		body.Close()
+		return nil, nil, err
+	}
+	if len(b) > maxReplayBody {
+		return nil, struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(b), body), body}, nil
+	}
+	body.Close()
+	return b, nil, nil
+}
+
+// withBody returns a copy of req that sends body, leaving req as it was, as
+// a RoundTripper must.
+func withBody(req *http.Request, body io.ReadCloser) *http.Request {
+	out := req.Clone(req.Context())
+	out.Body = body
+	return out
 }
 
 // Serve listens on bind at every route's port and relays each to its sprite

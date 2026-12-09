@@ -426,7 +426,10 @@ Three things matter:
   reach it, so it should listen on the tailnet address and nowhere else.
 
 The first request after a sprite sleeps is held while the sprite wakes, usually
-a few seconds, rather than failing. `sp bridge` does a similar job over the
+a few seconds, rather than failing. The relay retries for up to 30 seconds. Any
+request is retried on a 503 or a refused connection. Reads and WebSocket
+handshakes are also retried on a 502, a 504 or a dropped connection. A request
+body over 64 KiB is sent once and never retried. `sp bridge` does a similar job over the
 sprite CLI's port proxy, which the Sprites 2 runtime does not have.
 
 ### Staying awake while the agent works
