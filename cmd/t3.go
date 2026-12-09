@@ -34,6 +34,7 @@ const (
 var (
 	t3For       time.Duration
 	t3Tailscale bool
+	t3NoNotify  bool
 	t3PairURL   string
 	t3PairLabel string
 	t3PairTTL   string
@@ -72,9 +73,15 @@ OS; the API behind it requires authorization.
 --tailscale uses your own tailnet instead of T3 Connect: the sprite joins the
 tailnet, T3 is served over Tailscale Serve on an HTTPS name only your devices
 can resolve, and you pair by scanning a QR code. Nothing is registered with a
-T3 account and no third-party relay is involved. It needs an auth key -- see
-"sp tailscale setup". The one thing you give up is T3's push notifications,
-which are a function of the relay.`,
+T3 account for serving and no third-party relay carries your traffic. It needs
+an auth key -- see "sp tailscale setup".
+
+Push notifications still come through T3's relay, so --tailscale also links the
+sprite to T3 in publish-only mode: the same device flow (a URL and a code to
+approve), but it only sends agent activity out. No tunnel is managed and it
+does not count toward T3 Connect's limits. It is skipped when the sprite
+already publishes. --no-notify leaves the sprite unlinked, with no
+notifications.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runT3Setup,
 }
@@ -139,6 +146,7 @@ environment -> SSH instead of minting a code:
 func init() {
 	t3SetupCmd.Flags().DurationVar(&t3For, "for", time.Hour, "how long to hold the sprite Active once it has joined")
 	t3SetupCmd.Flags().BoolVar(&t3Tailscale, "tailscale", false, "reach the sprite over your tailnet instead of T3 Connect")
+	t3SetupCmd.Flags().BoolVar(&t3NoNotify, "no-notify", false, "with --tailscale, skip the publish-only T3 link that sends push notifications")
 	t3PairCmd.Flags().StringVar(&t3PairURL, "url", "", "address the client should use (default: the sprite's relay port)")
 	t3PairCmd.Flags().StringVar(&t3PairLabel, "label", "sp", "name for this client in T3's connections list")
 	t3PairCmd.Flags().StringVar(&t3PairTTL, "ttl", "15m", "how long the code stays valid")
@@ -409,11 +417,82 @@ func setupT3OverTailnet(client *sprite.Client, spriteName string) error {
 		return err
 	}
 
+	// Notifications are optional and the server is already serving, so a
+	// link that fails or is never approved is a warning, not a failed setup.
+	if !t3NoNotify {
+		if err := enableT3Notifications(client, spriteName); err != nil {
+			fmt.Printf("Warning: push notifications are off: %v\n"+
+				"T3 is still serving. Run setup again to retry, or pass --no-notify to skip this.\n", err)
+		}
+	}
+
 	fmt.Printf("\n%s is serving T3 at https://%s\n", spriteName, name)
 	fmt.Println("Scan this from the T3 app (the code expires in 5 minutes):")
 	fmt.Println()
 	if err := pairT3(client, spriteName); err != nil {
 		return fmt.Errorf("%w\n\nThe server is up -- you can retry pairing with:\n  sp t3 pair %s", err, spriteName)
+	}
+	return nil
+}
+
+// t3PublishingEnabled is the line `t3 connect status` prints once the sprite
+// sends agent activity through T3's relay.
+const t3PublishingEnabled = "Publish agent activity: enabled"
+
+// enableT3Notifications links a tailnet-served sprite to T3's relay in
+// publish-only mode, so agent activity still reaches the phone as push
+// notifications, then restarts the T3 service and waits for it to be ready.
+// It does nothing when the sprite already publishes.
+//
+// Publish-only sends activity out through the relay and manages no tunnel,
+// so the tailnet stays the only way in and the link does not count toward
+// T3 Connect's tunnel limit. Like the full link, it is a device flow that
+// prints a code and waits for approval in a browser, so it runs with the
+// terminal attached for the same reason linkT3 does.
+//
+// The link is picked up only when the server starts, hence the restart. The
+// wait afterwards is on server-runtime.json being rewritten rather than on it
+// existing, because the file left by the server just stopped would satisfy
+// pairT3's wait before the new server could answer.
+func enableT3Notifications(client *sprite.Client, spriteName string) error {
+	status, _ := client.Exec(sprite.ExecOptions{
+		Sprite: spriteName, Org: globalOrg,
+		Command: []string{"sh", "-lc", t3Bin + " connect status"},
+	})
+	if strings.Contains(string(status), t3PublishingEnabled) {
+		return nil
+	}
+
+	binary, err := exec.LookPath("sprite")
+	if err != nil {
+		return fmt.Errorf("sprite binary not found: %w", err)
+	}
+	args := client.BuildExecArgs(sprite.ExecOptions{
+		Sprite: spriteName, Org: globalOrg, TTY: true,
+		Command: []string{"sh", "-lc", "exec " + t3Bin + " connect link --publish-only --headless"},
+	})
+	fmt.Printf("\nLinking %s to T3 for push notifications (approve the code it prints):\n\n", spriteName)
+	run := exec.Command(binary, args...)
+	run.Stdin, run.Stdout, run.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := run.Run(); err != nil {
+		return fmt.Errorf("linking %s to T3: %w", spriteName, err)
+	}
+
+	fmt.Println("Restarting T3 to apply the link...")
+	restart := fmt.Sprintf(`f="$HOME/.t3/userdata/server-runtime.json"
+before=$(stat -c %%Y "$f" 2>/dev/null || echo 0)
+sprite-env services restart %s || exit 1
+for i in $(seq 30); do
+  [ "$(stat -c %%Y "$f" 2>/dev/null || echo 0)" -gt "$before" ] && exit 0
+  sleep 1
+done
+echo "T3 did not come back within 30s" >&2
+exit 1`, t3Service)
+	if out, err := client.Exec(sprite.ExecOptions{
+		Sprite: spriteName, Org: globalOrg,
+		Command: []string{"sh", "-lc", restart},
+	}); err != nil {
+		return fmt.Errorf("restarting T3 on %s: %w\n%s", spriteName, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
