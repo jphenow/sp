@@ -34,6 +34,32 @@ const TaskName = "sp-keepalive"
 // a PID read from a file that outlives the process namespace.
 const GenFile = "/tmp/sp-keepalive.gen"
 
+// OwnerFile records, for the heartbeat that owns the hold, its generation
+// token, its deadline (epoch seconds, 0 = none) and when it last ticked:
+// "<gen> <deadline> <beat>". The owner rewrites it every tick.
+//
+// It exists so a session hold can tell that a longer hold is already running
+// and leave it alone. Without it a new loop always took over, and a session
+// hold releases when its session ends -- so `sp keepalive --for 5d` followed
+// by one `sp connect` held the sprite only until that session ended, days
+// early.
+//
+// Liveness comes from the beat, not from a PID, for the reason GenFile gives:
+// /tmp survives a cold restart while the processes and the PID numbering do
+// not. A loop that died -- crashed, or lost with the sprite's processes --
+// leaves a file whose beat stops moving, and once it is older than
+// ownerStaleAfter nobody yields to it any more. The gen token ties the file
+// to the current GenFile owner, so a file left behind by one loop is never
+// read as describing another (such as one started by an older sp that does
+// not write this file).
+const OwnerFile = "/tmp/sp-keepalive.owner"
+
+// ownerStaleAfter is how old an owner's beat may be before a session hold
+// treats that owner as dead and takes over. Four 15s ticks: long enough that
+// one slow renewal does not read as death, short enough that a dead hold
+// stops blocking new ones within a minute.
+const ownerStaleAfter = 60 * time.Second
+
 // Options configures a hold.
 type Options struct {
 	// Sprite is the sprite to hold Active.
@@ -59,6 +85,17 @@ type Options struct {
 //   - watchSession non-empty AND that tmux session no longer exists (session-
 //     tied: hold while the session lives, release the moment it's killed).
 //
+// A session hold (idleSession or watchSession set) yields to a running hold
+// that lasts at least as long: if the owner in OwnerFile is alive and has no
+// deadline or a later one, the new loop exits at once without claiming
+// GenFile, leaving that hold and its release to its owner. An explicit hold
+// (neither set: `sp keepalive`, `sp rc`, the bridge) always takes over, so a
+// deliberate `sp keepalive --for 10m` still replaces a longer hold, and
+// `--stop` still ends any hold. Only session holds yield because they are the
+// ones started implicitly, on every connect and reconnect, and they end with
+// the session: taking over meant releasing someone else's longer hold on the
+// way out.
+//
 // idleSession and watchSession are mutually exclusive in practice — idle-exit
 // suits a foreground disconnect, session-tie suits "keep it reachable until I
 // end the session" (e.g. --rc, where an idle prompt means you're on your phone).
@@ -76,11 +113,26 @@ func Script(deadlineEpoch int64, idleSession, watchSession string) string {
 	// existing task; on the first tick (or after expiry) PUT 404s and POST
 	// creates it. Ownership is handed over via the generation file rather than
 	// by signalling the previous loop — see GenFile for why.
+	yield := 0
+	if idleSession != "" || watchSession != "" {
+		yield = 1
+	}
 	return fmt.Sprintf(`GENFILE='%[1]s'
+OWNERFILE='%[6]s'
+DEADLINE=%[3]d
+# A session hold leaves a live hold that runs at least as long alone, without
+# claiming it -- see OwnerFile. The owner file only counts when it belongs to
+# the current GenFile owner and its beat is recent.
+if [ %[7]d -eq 1 ]; then
+  OWNER=$(cat "$GENFILE" 2>/dev/null)
+  set -- $(cat "$OWNERFILE" 2>/dev/null)
+  if [ -n "$OWNER" ] && [ "$1" = "$OWNER" ] && [ $(($(date +%%s) - ${3:-0})) -lt %[8]d ]; then
+    if [ "${2:-0}" -eq 0 ] || { [ "$DEADLINE" -ne 0 ] && [ "$2" -gt "$DEADLINE" ]; }; then exit 0; fi
+  fi
+fi
 GEN="$$-$(date +%%s)"
 echo "$GEN" > "$GENFILE"
 TASK='%[2]s'
-DEADLINE=%[3]d
 IDLE_SESSION='%[4]s'
 WATCH_SESSION='%[5]s'
 # Sprites 2 guests answer keep-awake; classic guests only have the Tasks API.
@@ -93,6 +145,9 @@ while :; do
   # Step aside if a newer heartbeat claimed the hold, or --stop cleared it.
   [ "$(cat "$GENFILE" 2>/dev/null)" = "$GEN" ] || exit 0
   NOW=$(date +%%s)
+  # Beat: tell a later session hold that this one is alive and how long it
+  # runs. Written aside and renamed so a reader never sees half a line.
+  echo "$GEN $DEADLINE $NOW" > "$OWNERFILE.$$" && mv -f "$OWNERFILE.$$" "$OWNERFILE"
   if [ "$DEADLINE" -ne 0 ] && [ "$NOW" -ge "$DEADLINE" ]; then break; fi
   # Session-tie: hold until the watched session exists and then disappears.
   # SEEN avoids exiting during the startup window before the session is created;
@@ -133,9 +188,9 @@ if [ "$(cat "$GENFILE" 2>/dev/null)" = "$GEN" ]; then
   else
     sprite-env curl -X DELETE "/v1/tasks/$TASK" >/dev/null 2>&1
   fi
-  rm -f "$GENFILE"
+  rm -f "$GENFILE" "$OWNERFILE"
 fi
-`, GenFile, TaskName, deadlineEpoch, idleSession, watchSession)
+`, GenFile, TaskName, deadlineEpoch, idleSession, watchSession, OwnerFile, yield, int(ownerStaleAfter.Seconds()))
 }
 
 // Start launches the heartbeat detached on the sprite, so it outlives both the
@@ -196,8 +251,8 @@ func DetachedCommand(script string) []string {
 // the Tasks API on Sprites 2), and this way Stop stays one exec.
 func Stop(client *sprite.Client, spriteName, org string) {
 	script := fmt.Sprintf(
-		"rm -f '%[1]s'; sprite-env keep-awake --release >/dev/null 2>&1; sprite-env curl -X DELETE /v1/tasks/%[2]s >/dev/null 2>&1; true",
-		GenFile, TaskName,
+		"rm -f '%[1]s' '%[3]s'; sprite-env keep-awake --release >/dev/null 2>&1; sprite-env curl -X DELETE /v1/tasks/%[2]s >/dev/null 2>&1; true",
+		GenFile, TaskName, OwnerFile,
 	)
 	client.Exec(sprite.ExecOptions{
 		Sprite:  spriteName,
