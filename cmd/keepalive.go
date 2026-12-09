@@ -16,16 +16,17 @@ var (
 	keepAliveStop bool
 )
 
-// keepaliveCmd holds a sprite in the Active state using the sprite Tasks API, so
+// keepaliveCmd holds a sprite in the Active state with an on-sprite heartbeat, so
 // it doesn't idle-pause while you're working over the terminal or Remote
 // Control. A held sprite never drops its connection or cold-restarts, which is
 // what makes a session reliably reachable (including from a phone) without a
 // manual wake.
 var keepaliveCmd = &cobra.Command{
 	Use:   "keepalive [target] [variant]",
-	Short: "Hold a sprite Active (Tasks API) so it doesn't idle-pause while you work",
-	Long: `keepalive registers a heartbeat against the sprite Tasks API so the sprite
-stays in the Active state instead of pausing after ~30s idle. Use it when you
+	Short: "Hold a sprite Active so it doesn't idle-pause while you work",
+	Long: `keepalive runs a heartbeat on the sprite (keep-awake on Sprites 2, the Tasks
+API on classic sprites) so the sprite stays in the Active state instead of
+pausing after ~30s idle. Use it when you
 want a session to stay reachable without a manual wake — e.g. while driving it
 from your phone over Remote Control.
 

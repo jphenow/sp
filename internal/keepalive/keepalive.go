@@ -1,5 +1,6 @@
-// Package keepalive holds a sprite in the Active state via the sprite Tasks
-// API, so it doesn't idle-pause while someone is working on it.
+// Package keepalive holds a sprite in the Active state, so it doesn't
+// idle-pause while someone is working on it: through the guest's keep-awake
+// lease on Sprites 2 guests, and through the sprite Tasks API on classic ones.
 //
 // It lives in its own package because two callers need it: the CLI commands
 // that hold a sprite for an interactive session, and the hub, which holds a
@@ -49,9 +50,9 @@ type Options struct {
 	WatchSession string
 }
 
-// Script builds the on-sprite shell loop that holds the sprite Active
-// via the Tasks API. It refreshes the task every 15s (task expires in 2m, giving
-// several missed-beat margin). It exits (releasing the hold) on the first of:
+// Script builds the on-sprite shell loop that holds the sprite Active. It
+// renews the hold every 15s (each renewal lasts 2m, giving several missed-beat
+// margin). It exits (releasing the hold) on the first of:
 //   - deadlineEpoch reached (0 = no deadline / cap);
 //   - idleSession non-empty AND its tmux pane unchanged for ~60s (keep-warm:
 //     stop billing once Claude reaches an idle prompt);
@@ -61,6 +62,15 @@ type Options struct {
 // idleSession and watchSession are mutually exclusive in practice — idle-exit
 // suits a foreground disconnect, session-tie suits "keep it reachable until I
 // end the session" (e.g. --rc, where an idle prompt means you're on your phone).
+//
+// How the hold is taken depends on the guest, and the loop decides that itself,
+// once, when it starts. Sprites 2 guests have no Tasks API -- `sprite-env curl`
+// is an unknown command there, so a Tasks-only loop ran, failed every beat
+// silently, and the sprite slept ~15 minutes after the laptop went away even
+// though a hold was "running". They have a renewable keep-awake lease instead
+// (at most an hour per call), which classic guests lack. Probing on the sprite
+// rather than from the laptop costs no extra exec, and the loop runs long after
+// the laptop is gone anyway.
 func Script(deadlineEpoch int64, idleSession, watchSession string) string {
 	// One tick = 15s. Idle after 4 unchanged ticks (~60s). PUT refreshes an
 	// existing task; on the first tick (or after expiry) PUT 404s and POST
@@ -73,6 +83,8 @@ TASK='%[2]s'
 DEADLINE=%[3]d
 IDLE_SESSION='%[4]s'
 WATCH_SESSION='%[5]s'
+# Sprites 2 guests answer keep-awake; classic guests only have the Tasks API.
+if sprite-env keep-awake status >/dev/null 2>&1; then KEEP_AWAKE=1; else KEEP_AWAKE=0; fi
 LAST=''
 IDLE=0
 SEEN=0
@@ -105,14 +117,22 @@ while :; do
     fi
     LAST="$H"
   fi
-  sprite-env curl -X PUT "/v1/tasks/$TASK" -d '{"expire":"2m"}' >/dev/null 2>&1 \
-    || sprite-env curl -X POST /v1/tasks -d "{\"name\":\"$TASK\",\"expire\":\"2m\"}" >/dev/null 2>&1
+  if [ "$KEEP_AWAKE" -eq 1 ]; then
+    sprite-env keep-awake --for 2m >/dev/null 2>&1
+  else
+    sprite-env curl -X PUT "/v1/tasks/$TASK" -d '{"expire":"2m"}' >/dev/null 2>&1 \
+      || sprite-env curl -X POST /v1/tasks -d "{\"name\":\"$TASK\",\"expire\":\"2m\"}" >/dev/null 2>&1
+  fi
   sleep 15
 done
 # Only release the task if we still own the hold — a newer heartbeat may have
 # taken over while we were finishing up.
 if [ "$(cat "$GENFILE" 2>/dev/null)" = "$GEN" ]; then
-  sprite-env curl -X DELETE "/v1/tasks/$TASK" >/dev/null 2>&1
+  if [ "$KEEP_AWAKE" -eq 1 ]; then
+    sprite-env keep-awake --release >/dev/null 2>&1
+  else
+    sprite-env curl -X DELETE "/v1/tasks/$TASK" >/dev/null 2>&1
+  fi
   rm -f "$GENFILE"
 fi
 `, GenFile, TaskName, deadlineEpoch, idleSession, watchSession)
@@ -167,12 +187,16 @@ func DetachedCommand(script string) []string {
 }
 
 // Stop releases the hold: clearing the generation file makes any
-// running heartbeat exit on its next tick (within ~15s), and the task is deleted
+// running heartbeat exit on its next tick (within ~15s), and the hold is released
 // immediately so the sprite can idle-pause right away. Best-effort; errors are
 // ignored. Note this deliberately does not kill anything — see GenFile.
+//
+// Both release paths are tried rather than probing the guest first: each fails
+// harmlessly on the guest it doesn't apply to (keep-awake on classic guests,
+// the Tasks API on Sprites 2), and this way Stop stays one exec.
 func Stop(client *sprite.Client, spriteName, org string) {
 	script := fmt.Sprintf(
-		"rm -f '%[1]s'; sprite-env curl -X DELETE /v1/tasks/%[2]s >/dev/null 2>&1; true",
+		"rm -f '%[1]s'; sprite-env keep-awake --release >/dev/null 2>&1; sprite-env curl -X DELETE /v1/tasks/%[2]s >/dev/null 2>&1; true",
 		GenFile, TaskName,
 	)
 	client.Exec(sprite.ExecOptions{

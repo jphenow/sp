@@ -127,7 +127,7 @@ fi
 	return nil
 }
 
-// SetHold starts or releases a Tasks API hold on the sprite.
+// SetHold starts or releases a keepalive hold on the sprite.
 //
 // The hub owns the hold rather than the page, because a phone browser tab is
 // not a reliable heartbeat: iOS suspends background tabs, which would drop the
