@@ -273,10 +273,16 @@ notifications and Live Activities on the phone, which are a function of the
 relay. Note that the relay serves an unauthenticated descriptor naming the
 environment and its OS; the API behind it requires authorization.
 
-**`--tailscale`** uses your tailnet instead. Nothing is registered with a T3
-account and no third party sits in the middle. T3 is served over Tailscale Serve
-on an HTTPS name only your own devices can resolve, and you pair by scanning a
-QR code. You give up the push notifications.
+**`--tailscale`** uses your tailnet instead. No third party sits between your
+devices and the sprite. T3 is served over Tailscale Serve on an HTTPS name only
+your own devices can resolve, and you pair by scanning a QR code.
+
+Push notifications still go through T3's relay, so `--tailscale` also links the
+sprite to T3 in publish-only mode by default. That's the same device flow (a URL
+and a code to approve), but the link only sends agent activity out. It manages
+no tunnel and doesn't count toward T3 Connect's limits. Setup skips it when the
+sprite already publishes, and only warns if it fails, because T3 keeps serving
+either way. `--no-notify` leaves the sprite unlinked and without notifications.
 
 ### Putting sprites on your tailnet
 
@@ -578,7 +584,7 @@ Only sprites `sp` knows about appear: ones you've connected to, or added with `s
 | `sp hub install <sprite>` | Install the reporting agent (`--hub-url`, `--token`) |
 | `sp hub serve` | The hub web app; runs on the hub sprite |
 | `sp hub agent` | The reporting agent; runs on a watched sprite |
-| `sp t3 setup <target>` | Join a sprite to T3 Code (`--tailscale`, `--for`) |
+| `sp t3 setup <target>` | Join a sprite to T3 Code (`--tailscale`, `--no-notify`, `--for`) |
 | `sp t3 pair <target>` | Print a new pairing QR code (tailnet mode) |
 | `sp tailscale setup <target>` | Install tailscale and join the sprite to your tailnet (`--tags`) |
 | `sp completion <shell>` | Shell completion script |
