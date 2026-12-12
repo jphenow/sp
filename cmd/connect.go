@@ -1703,8 +1703,10 @@ func localTerminalSize() (rows, cols int, ok bool) {
 // terminal produces raw escape sequences like "65;40;62M".
 func resetTerminal() {
 	// Disable X10 mouse reporting (mode 1000)
+	// Disable button-event mouse tracking (mode 1002), which tmux uses
 	// Disable any-event mouse tracking (mode 1003)
 	// Disable SGR extended mouse mode (mode 1006)
+	// Disable the UTF-8 and urxvt mouse encodings (modes 1005, 1015)
 	//
 	// The rest undoes the terminal state the sprite client sets up and normally
 	// restores itself. It can't when the connection drops and it dies
@@ -1721,7 +1723,13 @@ func resetTerminal() {
 
 // termResetModes undoes the terminal modes the sprite client sets, without
 // leaving the alternate screen.
-const termResetModes = "\033[?1000l\033[?1003l\033[?1006l" + // mouse reporting off
+//
+// Mouse tracking has to be turned off mode by mode. tmux with mouse on enables
+// 1002, button-event tracking, which this used to leave alone: after a dropped
+// connection the local terminal went on reporting clicks and drags as text
+// until it was reset by hand.
+const termResetModes = "\033[?1000l\033[?1002l\033[?1003l" + // mouse tracking off
+	"\033[?1005l\033[?1006l\033[?1015l" + // mouse encodings off
 	"\033[r" + // reset scroll region to the full window
 	"\033[?2004l" + // bracketed paste off
 	"\033[?1004l" + // focus reporting off
