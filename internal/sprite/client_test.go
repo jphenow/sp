@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,5 +48,31 @@ func TestSetIdleTimeoutUnsupported(t *testing.T) {
 	err := NewClient("").SetIdleTimeout("s", 15*time.Minute)
 	if !errors.Is(err, ErrIdleTimeoutUnsupported) {
 		t.Fatalf("SetIdleTimeout = %v, want ErrIdleTimeoutUnsupported", err)
+	}
+}
+
+// TestListPageRetriesUnavailable checks that a page the API answers with
+// nothing, or with a bare error, is asked for again, and that an answer which
+// never improves is reported as what the API said.
+func TestListPageRetriesUnavailable(t *testing.T) {
+	defer func(c func(...string) ([]byte, error), d time.Duration) { listCapture, listRetryDelay = c, d }(listCapture, listRetryDelay)
+	listRetryDelay = time.Millisecond
+
+	var answers [][]byte
+	calls := 0
+	listCapture = func(...string) ([]byte, error) {
+		calls++
+		return answers[min(calls, len(answers))-1], nil
+	}
+
+	answers, calls = [][]byte{[]byte("service_unavailable"), []byte(""), []byte(`{"sprites":[]}`)}, 0
+	if out, err := listPage([]string{"api", "/sprites"}); err != nil || string(out) != `{"sprites":[]}` || calls != 3 {
+		t.Fatalf("got %q, %v after %d calls; want the listing after 3", out, err, calls)
+	}
+
+	answers, calls = [][]byte{[]byte("service_unavailable\n")}, 0
+	_, err := listPage([]string{"api", "/sprites"})
+	if err == nil || !strings.Contains(err.Error(), `"service_unavailable"`) || calls != listAttempts {
+		t.Fatalf("got %v after %d calls; want the API's answer quoted after %d", err, calls, listAttempts)
 	}
 }
