@@ -102,37 +102,60 @@ func (c *Client) List() ([]Info, error) {
 	}
 }
 
-// emptyBodyAttempts is how many times listPage will retry a response with no
-// body at all.
-const emptyBodyAttempts = 3
+// listAttempts is how many times listPage will ask for a page the API answered
+// with something other than a listing.
+const listAttempts = 4
+
+// Both of these are variables only so tests can replace them.
+var (
+	// listCapture runs the CLI command that fetches one page.
+	listCapture = runCapture
+	// listRetryDelay is the wait before the first retry; it doubles after
+	// each one, so the attempts span about seven seconds.
+	listRetryDelay = time.Second
+)
 
 // listPage fetches one page of the sprite listing, retrying when the API
-// answers with an empty body.
+// answers with an empty body or a bare error instead of a listing.
 //
-// An empty body arrives with a SUCCESSFUL exit status, so it isn't an error the
-// CLI reports — it surfaced as "parsing sprite list: unexpected end of JSON
-// input" and, before that error existed, as sp deciding a live sprite didn't
-// exist. It's transient (a dropped connection mid-body, or the API returning
-// nothing), so retry, and if it persists say what actually happened rather than
-// blaming the JSON.
+// Both arrive with a SUCCESSFUL exit status, so they aren't errors the CLI
+// reports. An empty body surfaced as "parsing sprite list: unexpected end of
+// JSON input" and, before that error existed, as sp deciding a live sprite
+// didn't exist. The API also answers a moment of unavailability with the bare
+// text "service_unavailable", which failed sp connect outright as a JSON
+// error. Both are transient (a dropped connection mid-body, or the API briefly
+// unable to answer), so retry, and if it persists say what the API actually
+// said rather than blaming the JSON.
 func listPage(args []string) ([]byte, error) {
 	var out []byte
-	for attempt := 1; attempt <= emptyBodyAttempts; attempt++ {
+	delay := listRetryDelay
+	for attempt := 1; attempt <= listAttempts; attempt++ {
 		start := time.Now()
 		var err error
-		out, err = runCapture(args...)
+		out, err = listCapture(args...)
 		record("api", args[len(args)-1], start, err)
 		if err != nil {
 			return nil, fmt.Errorf("listing sprites: %w", err)
 		}
-		if len(bytes.TrimSpace(out)) > 0 {
+		if isListing(out) {
 			return out, nil
 		}
-		if attempt < emptyBodyAttempts {
-			time.Sleep(time.Second)
+		if attempt < listAttempts {
+			time.Sleep(delay)
+			delay *= 2
 		}
 	}
-	return nil, fmt.Errorf("listing sprites: the Sprites API returned an empty response %d times; check your network connection or api.sprites.dev", emptyBodyAttempts)
+	if len(bytes.TrimSpace(out)) == 0 {
+		return nil, fmt.Errorf("listing sprites: the Sprites API returned an empty response %d times; check your network connection or api.sprites.dev", listAttempts)
+	}
+	return nil, fmt.Errorf("listing sprites: the Sprites API answered %.60q instead of a listing %d times; try again shortly", bytes.TrimSpace(out), listAttempts)
+}
+
+// isListing reports whether out could be a page of the listing: a JSON object.
+// Anything else -- nothing at all, or a bare error like "service_unavailable"
+// -- is the API failing to answer, not an answer.
+func isListing(out []byte) bool {
+	return bytes.HasPrefix(bytes.TrimSpace(out), []byte("{"))
 }
 
 // FindFirst returns the first of the given names that exists, from ONE listing.
