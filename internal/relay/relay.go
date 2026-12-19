@@ -117,6 +117,14 @@ func targetHeader(target *url.URL) string {
 	return strings.TrimSuffix(target.Hostname(), ".sprites.app")
 }
 
+// clientScheme returns the scheme the client used to reach the relay.
+func clientScheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
 // Handler returns a reverse proxy to target that carries token as the Sprites
 // credential and waits out a sprite's wake rather than passing its 503 on.
 //
@@ -153,6 +161,12 @@ func handler(target *url.URL, token string, transport http.RoundTripper, wake wa
 			// Host, every login through the relay was refused as an invalid
 			// credential.
 			r.Out.Host = r.In.Host
+			// The scheme is part of that address too. The relay listens on
+			// plain http, but the edge is reached over https, and without
+			// this the edge tells the application the client used https. T3
+			// then expects every login to be signed for https:// and refuses
+			// the http:// one the client actually signed.
+			r.Out.Header.Set("X-Forwarded-Proto", clientScheme(r.In))
 			// A client choosing its own target would let anyone who can reach
 			// the relay spend its credential on any sprite the credential
 			// covers. Only the relay's routes decide where a request goes, so

@@ -425,7 +425,9 @@ Three things matter:
   The same feature lets the relay name the sprite in `X-Sprite-Target` and
   leave `Host` as the address the phone used. T3 checks each login against
   that address, so with the edge's name in `Host` pairing fails with "The
-  environment credential is invalid."
+  environment credential is invalid." The scheme is part of the address, so
+  the relay also sends `X-Forwarded-Proto: http`; otherwise the edge reports
+  https and T3 (0.1.16 and later) refuses the same way.
 - **`--bind` is required.** The relay lends its credential to anything that can
   reach it, so it should listen on the tailnet address and nowhere else.
 

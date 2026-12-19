@@ -50,8 +50,9 @@ func TestAddress(t *testing.T) {
 }
 
 // TestHandlerHeaders checks what reaches the edge: the relay's credential in
-// its own header, the application's Authorization untouched, the Host the
-// client dialed, and the relay's target in place of any the client chose.
+// its own header, the application's Authorization untouched, the Host and
+// scheme the client dialed, and the relay's target in place of any the client
+// chose.
 func TestHandlerHeaders(t *testing.T) {
 	var got http.Header
 	var gotHost string
@@ -68,6 +69,7 @@ func TestHandlerHeaders(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer app-token")
 	req.Header.Set("X-Sprite-Authorization", "Bearer forged")
 	req.Header.Set("X-Sprite-Target", "sp-t3--someone-else--default--org")
+	req.Header.Set("X-Forwarded-Proto", "https")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +84,9 @@ func TestHandlerHeaders(t *testing.T) {
 	}
 	if v := got.Get("X-Sprite-Target"); v != targetHeader(target) {
 		t.Errorf("X-Sprite-Target = %q, want the relay's own %q", v, targetHeader(target))
+	}
+	if v := got.Get("X-Forwarded-Proto"); v != "http" {
+		t.Errorf("X-Forwarded-Proto = %q, want the scheme the client used, \"http\"", v)
 	}
 	if want := strings.TrimPrefix(relay.URL, "http://"); gotHost != want {
 		t.Errorf("Host = %q, want the one the client dialed, %q", gotHost, want)
