@@ -33,10 +33,10 @@ func TestT3BinPicksNewestVersion(t *testing.T) {
 }
 
 // TestT3ServiceServesAnEndpoint checks the T3 service registers an HTTP
-// endpoint, and the same port T3 is told to serve on.
+// endpoint, and the same port T3 is told to serve on, under T3's own launcher.
 func TestT3ServiceServesAnEndpoint(t *testing.T) {
 	create := t3ServiceCreate("HOME=/home/sprite")
-	for _, want := range []string{"--http-port 3773 ", "--port 3773"} {
+	for _, want := range []string{"--http-port 3773 ", "T3CODE_PORT=3773", "__service-launcher"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("missing %q in %s", want, create)
 		}
