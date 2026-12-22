@@ -233,7 +233,7 @@ func (a *Actions) StartT3(spriteName string, hold time.Duration) error {
 	// HOME matters more than usual here: T3 keeps its runtime, its relay
 	// client and its credentials under the home directory, and a service that
 	// starts without one would come up unable to find any of them.
-	env := fmt.Sprintf("HOME=%s,PATH=%s", agentHome, agentPath)
+	env := fmt.Sprintf("HOME=%s,PATH=%s,T3CODE_HOME=%s/.t3,T3CODE_NO_BROWSER=true", agentHome, agentPath, agentHome)
 
 	// Only one server may own T3's data directory, so an existing one is
 	// stopped first. T3's own `service` subcommands are systemd-user based and
@@ -242,7 +242,7 @@ func (a *Actions) StartT3(spriteName string, hold time.Duration) error {
 	a.client.Exec(sprite.ExecOptions{
 		Sprite:  spriteName,
 		Org:     a.org,
-		Command: []string{"pkill", "-f", "t3 serve"},
+		Command: []string{"pkill", "-f", "t3 (serve|__service-launcher)"},
 	})
 
 	// `yes` answers the prompt T3 raises when its relay client is missing
@@ -253,7 +253,11 @@ func (a *Actions) StartT3(spriteName string, hold time.Duration) error {
 	// The binary is resolved by glob rather than run through npx: npx would
 	// re-resolve and possibly re-download the launcher on every restart, and
 	// a cold-woken sprite restarting its services is the common case here.
-	run := fmt.Sprintf("yes y | %s serve --no-browser", t3BinGlob)
+	//
+	// It runs T3's own service launcher, which starts `t3 serve` itself: T3's
+	// apps only offer to update a server that runs under it. The launcher
+	// passes no flags, so --no-browser travels as T3CODE_NO_BROWSER.
+	run := fmt.Sprintf("yes y | %s __service-launcher", t3BinGlob)
 	createCmd := fmt.Sprintf(
 		"sprite-env services create %s --restart always --env %s -- /bin/sh -lc %s",
 		t3ServiceName, shellQuote(env), shellQuote(run),
