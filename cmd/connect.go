@@ -250,10 +250,13 @@ func runConnect(cmd *cobra.Command, args []string) error {
 	// by asking claude on the sprite whether the credential works — see the
 	// auth chain below. LocalToken is the non-prompting read; only fall back
 	// to the interactive prompt when there's no other credential at all.
-	creds := setup.LocalClaudeCredentials()
+	//
+	// The local full-scope login is no longer pushed (see claudeLoginNote), so
+	// the setup-token is the only credential sp brings, and it is prompted for
+	// whenever it is missing.
 	tp := setup.NewTokenProvider()
 	token, _ := tp.LocalToken()
-	if creds == nil && token == "" {
+	if token == "" {
 		var err error
 		token, err = tp.GetToken()
 		if err != nil {
@@ -361,21 +364,22 @@ func runConnect(cmd *cobra.Command, args []string) error {
 		if err := setup.SetupSpriteAuth(client, resolved.SpriteName); err != nil {
 			return fmt.Errorf("sprite auth: %w", err)
 		}
-		// Install the credential (only if fresher than the sprite's) and find
-		// out whether the sprite ends up authenticated — one call, not three.
+		// Find out whether the sprite has a working login of its own. Nothing
+		// is installed: the local login is no longer pushed (see
+		// claudeLoginNote).
 		//
 		// Decide the env-token question with evidence rather than inference: a
 		// credentials.json that exists but doesn't work (refresh token rotated
 		// out from under it) must NOT suppress the setup-token fallback, or the
 		// sprite lands on "Not logged in" with nothing to fall back to. Written
 		// here and read after parallel.Run() joins.
-		fullyAuthed, authMethod := setup.SyncClaudeCredentials(client, resolved.SpriteName, creds)
+		fullyAuthed, authMethod := setup.SyncClaudeCredentials(client, resolved.SpriteName, nil)
 		switch {
 		case fullyAuthed:
 			authTokenForEnv = "" // full-scope creds work; don't mask them
 		case token != "":
 			authTokenForEnv = token
-			progress.Warnf("Note: the sprite has no working claude.ai login (auth method: %q), so falling back to the inference-only setup-token. Inference will work; Remote Control will not until you run /login on the sprite.", authMethod)
+			progress.WarnfFrom("claude-auth", claudeLoginNote, authMethod)
 		default:
 			progress.WarnfFrom("claude-auth", "Warning: no working Claude credential on the sprite and no ~/.claude-token to fall back on. Run 'claude' then /login on the sprite.")
 		}
@@ -1309,6 +1313,21 @@ func buildTmuxEnvUnsetScript(names []string) string {
 	return strings.Join(unsets, "\n")
 }
 
+// claudeLoginNote is the warning for a sprite without a claude.ai login of its
+// own, formatted with the auth method the sprite reported.
+//
+// The terminal is covered by the setup-token, so without this note the missing
+// login goes unnoticed until something that cannot use that token needs it: T3
+// is started without it and shows no models, and Remote Control rejects it.
+//
+// sp no longer copies the local login onto sprites to fill the gap. The
+// refresh token in it rotates whenever any copy refreshes, so the laptop and
+// every sprite holding it took turns invalidating each other, and a login made
+// on a sprite was overwritten by the laptop's on the next connect.
+const claudeLoginNote = "Note: the sprite has no working claude.ai login of its own (auth method: %q). " +
+	"The terminal falls back to the inference-only setup-token, but T3, if the sprite runs it, shows no models and Remote Control is rejected until you log in on the sprite: " +
+	"run `env -u CLAUDE_CODE_OAUTH_TOKEN claude auth login` there, then `sprite-env services restart sp-t3`."
+
 // attachToSpriteSession reattaches to an existing sprite-env session by
 // its numeric ID via `sprite attach`. Before attaching, it refreshes
 // the tmux global environment with the current GH_TOKEN and
@@ -1329,20 +1348,21 @@ func attachToSpriteSession(client *sprite.Client, spriteName, org, sessionID str
 		vars["GH_TOKEN"] = ghToken
 	}
 
-	// Claude auth on reattach mirrors the connect path: push the local
-	// full-scope credential when it's fresher than the sprite's (a sprite
-	// that's been cold for a while can hold an expired one, which would
-	// otherwise surface as a /login prompt), and inject the setup-token env
-	// var ONLY when no credentials.json exists anywhere. Injecting it
+	// Claude auth on reattach mirrors the connect path: probe the sprite's
+	// own full-scope login (the local one is no longer pushed — see
+	// claudeLoginNote), and inject the setup-token env var ONLY when that
+	// login doesn't work. Injecting it
 	// unconditionally — as this used to — re-masks the sprite's own
 	// credential on every single reconnect, which is why a /login performed
 	// on the sprite never survived to the next session.
 	var unset []string
 	claudeToken, _ := setup.NewTokenProvider().LocalToken()
-	if fullyAuthed, _ := setup.SyncClaudeCredentials(client, spriteName, setup.LocalClaudeCredentials()); fullyAuthed {
+	fullyAuthed, authMethod := setup.SyncClaudeCredentials(client, spriteName, nil)
+	if fullyAuthed {
 		unset = append(unset, "CLAUDE_CODE_OAUTH_TOKEN")
 	} else if claudeToken != "" {
 		vars["CLAUDE_CODE_OAUTH_TOKEN"] = claudeToken
+		progress.WarnfFrom("claude-auth", claudeLoginNote, authMethod)
 	}
 
 	script := strings.TrimSpace(buildTmuxEnvUnsetScript(unset) + "\n" + buildTmuxEnvRefreshScript(vars))
