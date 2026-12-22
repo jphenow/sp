@@ -143,15 +143,22 @@ A sprite has one hold at a time, and a newer hold replaces an older one, with on
 
 ### Authentication
 
-`sp` gathers two credentials on every connect:
+Claude Code on a sprite uses one of two credentials:
 
-- **Full-scope login**: your local Claude Code credentials, from the macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json` on Linux. This is the only kind Remote Control accepts.
-- **Setup token**: `CLAUDE_CODE_OAUTH_TOKEN` from your environment, or `~/.claude-token` (from `claude setup-token`). Inference only, but long-lived. If neither credential exists, `sp` prompts for a token and saves it to `~/.claude-token`.
+- **Full-scope login**: a `claude.ai` login made on the sprite itself, in `~/.claude/.credentials.json` there. This is the only kind Remote Control accepts, and the only one T3 can use, since its service doesn't get the setup token.
+- **Setup token**: `CLAUDE_CODE_OAUTH_TOKEN` from your environment, or `~/.claude-token` (from `claude setup-token`). Inference only, but long-lived. If neither exists, `sp` prompts for a token and saves it to `~/.claude-token`.
 
-The local credentials file is installed on the sprite only if it expires later than the sprite's own copy, so a credential the sprite has already refreshed isn't overwritten with a staler one. `sp` then runs `claude auth status` on the sprite with `CLAUDE_CODE_OAUTH_TOKEN` unset:
+`sp` does not copy your local login to sprites. Its refresh token rotates whenever any copy refreshes, so a laptop and sprites sharing one take turns invalidating each other. Log in once on each sprite instead:
+
+```sh
+env -u CLAUDE_CODE_OAUTH_TOKEN claude auth login
+sprite-env services restart sp-t3   # if the sprite runs T3
+```
+
+On every connect, `sp` runs `claude auth status` on the sprite with `CLAUDE_CODE_OAUTH_TOKEN` unset:
 
 - If it reports a working `claude.ai` login, `CLAUDE_CODE_OAUTH_TOKEN` is **not** injected, and is removed from the tmux environment.
-- Otherwise `sp` injects the setup token and prints a note that inference will work but Remote Control won't until you `/login` on the sprite.
+- Otherwise `sp` injects the setup token and prints a note that inference will work in the terminal, but T3 and Remote Control won't until you log in on the sprite.
 
 This matters because `CLAUDE_CODE_OAUTH_TOKEN` takes precedence over `credentials.json`: when set, it masks the full-scope login, which breaks Remote Control and makes a `/login` on the sprite appear not to stick.
 
@@ -639,7 +646,7 @@ The connect continues without that task. Any setup can be re-run by connecting a
 
 ### Claude asks you to log in, or Remote Control is rejected
 
-Check the note `sp` printed during setup. "No working claude.ai login ... falling back to the inference-only setup-token" means the sprite has no usable full-scope login: log in to Claude Code locally so fresh credentials get pushed, or run `claude` then `/login` on the sprite. If `CLAUDE_CODE_OAUTH_TOKEN` is set in a pane, it masks the login; open a new pane after reconnecting.
+Check the note `sp` printed during setup. "no working claude.ai login of its own" means the sprite has no usable full-scope login of its own: run `env -u CLAUDE_CODE_OAUTH_TOKEN claude auth login` on the sprite (or `claude` then `/login`). If `CLAUDE_CODE_OAUTH_TOKEN` is set in a pane, it masks the login; open a new pane after reconnecting.
 
 `/login` inside an `sp` session opens your local browser and completes without pasting a code: `sp` watches the sprite for Claude's login URL, forwards its localhost callback port for five minutes, and opens the URL. If the Sprites API is slow, the callback page can load before the forward is up; reload it. If `sp` isn't attached (for example in `sp rc`'s headless service), you'll still be asked for the code.
 
