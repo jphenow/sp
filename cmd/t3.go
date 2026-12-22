@@ -180,8 +180,16 @@ func printT3SSH(spriteName, org string) error {
 // `yes` answers the prompt T3 raises when its relay client is missing; a
 // service has no terminal, and unanswered it defaults to no and exits having
 // done nothing, which looks exactly like a service that failed.
+//
+// The service runs T3's own service launcher rather than `t3 serve`. The
+// launcher is what T3 runs under when `t3 service install` sets it up, and
+// T3's apps only offer to update a server, and its providers, when it runs
+// under the launcher; anything else is listed as needing a manual update. The
+// launcher starts `t3 serve` with no flags, so the settings that were flags
+// are passed as the T3CODE_* variables that stand for them.
 func t3ServiceCreate(env string) string {
-	run := fmt.Sprintf("yes y | %s serve --no-browser --tailscale-serve --port %d", t3Bin, t3Port)
+	env += fmt.Sprintf(",T3CODE_HOME=/home/sprite/.t3,T3CODE_PORT=%d,T3CODE_TAILSCALE_SERVE=true,T3CODE_NO_BROWSER=true", t3Port)
+	run := fmt.Sprintf("yes y | %s __service-launcher", t3Bin)
 	return fmt.Sprintf("sprite-env services create %s --restart always --http-port %d --env %s -- /bin/sh -lc %s",
 		t3Service, t3Port, shellQuote(env), shellQuote(run))
 }
