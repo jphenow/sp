@@ -1209,7 +1209,19 @@ func (d *Daemon) handleRunSetup(params json.RawMessage) Response {
 	go func() {
 		client := sprite.NewClient(s.Org)
 		log.Info("run_setup: executing setup.conf", "files", len(conf.Files), "commands", len(conf.Commands))
-		if err := setup.RunSetupConf(client, req.Name, conf); err != nil {
+		var linked setup.LinkedPaths
+		if conf.Dotfiles != nil {
+			result, err := setup.SyncDotfiles(client, req.Name, conf.Dotfiles)
+			if err != nil {
+				log.Error("run_setup: failed", "error", err)
+				return
+			}
+			for _, w := range result.Warnings {
+				log.Warn("run_setup: dotfiles", "warning", w)
+			}
+			linked = result.Linked
+		}
+		if err := setup.RunSetupConf(client, req.Name, conf, linked); err != nil {
 			log.Error("run_setup: failed", "error", err)
 		} else {
 			log.Info("run_setup: completed successfully")

@@ -50,6 +50,14 @@ var confInitCmd = &cobra.Command{
 # ~/.local/share/opencode/auth.json
 # ~/.config/local -> ~/.config/remote
 
+[dotfiles]
+# A git repo cloned to every sprite, installed once, and fast-forwarded on each
+# connect. repo is owner/repo or a git URL; path and install are optional.
+#
+# repo = you/dotfiles
+# path = ~/.dotfiles
+# install = script/install
+
 [commands]
 # Conditional commands. Format: condition :: command
 # Use ! prefix to negate condition (run when condition fails).

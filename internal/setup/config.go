@@ -15,6 +15,7 @@ import (
 type SetupConf struct {
 	Files    []FileEntry
 	Commands []CommandEntry
+	Dotfiles *DotfilesConf // nil without a [dotfiles] section
 }
 
 // FileEntry represents a single [files] entry in setup.conf.
@@ -80,9 +81,20 @@ func ParseSetupConf(path string) (*SetupConf, error) {
 				return nil, fmt.Errorf("parsing command entry %q: %w", line, err)
 			}
 			conf.Commands = append(conf.Commands, entry)
+
+		case "dotfiles":
+			if conf.Dotfiles == nil {
+				conf.Dotfiles = &DotfilesConf{Path: ".dotfiles"}
+			}
+			if err := parseDotfilesLine(conf.Dotfiles, line); err != nil {
+				return nil, fmt.Errorf("parsing dotfiles entry %q: %w", line, err)
+			}
 		}
 	}
 
+	if conf.Dotfiles != nil && conf.Dotfiles.Repo == "" {
+		return nil, fmt.Errorf("[dotfiles] needs a repo")
+	}
 	return conf, scanner.Err()
 }
 
@@ -150,14 +162,19 @@ func expandRemoteHome(path string) string {
 	return path
 }
 
-// RunSetupConf executes a parsed setup.conf against a sprite.
-func RunSetupConf(client *sprite.Client, spriteName string, conf *SetupConf) error {
+// RunSetupConf executes a parsed setup.conf's files and commands against a
+// sprite, skipping files the dotfiles provide. The [dotfiles] section itself is
+// SyncDotfiles' job.
+func RunSetupConf(client *sprite.Client, spriteName string, conf *SetupConf, linked LinkedPaths) error {
 	if conf == nil {
 		return nil
 	}
 
 	// Process files
 	for _, f := range conf.Files {
+		if linked.Has(f.remoteRel()) {
+			continue
+		}
 		if err := copySetupFile(client, spriteName, f); err != nil {
 			progress.WarnfFrom("setup-files", "Warning: failed to copy %s: %v", f.Source, err)
 		}
@@ -171,6 +188,11 @@ func RunSetupConf(client *sprite.Client, spriteName string, conf *SetupConf) err
 	}
 
 	return nil
+}
+
+// remoteRel returns the entry's destination relative to the sprite's home.
+func (f FileEntry) remoteRel() string {
+	return strings.TrimPrefix(f.Dest, "/home/sprite/")
 }
 
 // copySetupFile uploads a single file to the sprite, respecting the mode.
@@ -267,14 +289,15 @@ func runSetupCommand(client *sprite.Client, spriteName string, entry CommandEntr
 	return nil
 }
 
-// GetAlwaysFiles returns only files with mode "always" from a setup.conf.
-func GetAlwaysFiles(conf *SetupConf) []FileEntry {
+// GetAlwaysFiles returns only files with mode "always" from a setup.conf,
+// without those the dotfiles provide.
+func GetAlwaysFiles(conf *SetupConf, linked LinkedPaths) []FileEntry {
 	if conf == nil {
 		return nil
 	}
 	var always []FileEntry
 	for _, f := range conf.Files {
-		if f.Mode == "always" {
+		if f.Mode == "always" && !linked.Has(f.remoteRel()) {
 			always = append(always, f)
 		}
 	}

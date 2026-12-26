@@ -110,14 +110,14 @@ func TestGetAlwaysFiles(t *testing.T) {
 		},
 	}
 
-	always := GetAlwaysFiles(conf)
+	always := GetAlwaysFiles(conf, nil)
 	if len(always) != 2 {
 		t.Errorf("expected 2 always files, got %d", len(always))
 	}
 }
 
 func TestGetAlwaysFilesNil(t *testing.T) {
-	always := GetAlwaysFiles(nil)
+	always := GetAlwaysFiles(nil, nil)
 	if len(always) != 0 {
 		t.Errorf("expected 0 always files for nil conf, got %d", len(always))
 	}

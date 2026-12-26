@@ -115,9 +115,12 @@ func init() {
 // needing an explicit sync. Symlinks (notably skills/ in the author's
 // setup) are followed so the sprite sees real content.
 //
+// Entries in linked come from the sprite's dotfiles clone and are left out:
+// extracting over a symlink replaces it with a copy.
+//
 // Returns nil if ~/.claude/ doesn't exist locally — the user just hasn't
 // configured anything yet, nothing to push.
-func PushClaudeConfig(client *sprite.Client, spriteName string) error {
+func PushClaudeConfig(client *sprite.Client, spriteName string, linked LinkedPaths) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("getting home directory: %w", err)
@@ -131,6 +134,9 @@ func PushClaudeConfig(client *sprite.Client, spriteName string) error {
 	// Gather the entries that actually exist. No point tarring nothing.
 	var present []string
 	for _, name := range claudeConfigAllowlist {
+		if linked.Has(".claude/" + name) {
+			continue
+		}
 		p := filepath.Join(claudeDir, name)
 		if _, err := os.Stat(p); err == nil {
 			present = append(present, name)

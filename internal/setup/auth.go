@@ -241,6 +241,9 @@ sl = d.get("statusLine")
 if isinstance(sl, dict) and "command" in sl:
     sl["command"] = sl["command"].replace(LOCAL_HOME, "/home/sprite")
 
+# A link leads into the dotfiles clone, which must not get sprite settings.
+if os.path.islink(p):
+    os.remove(p)
 with open(p, "w") as f:
     json.dump(d, f, indent=2)
 
@@ -425,9 +428,9 @@ func SetupGhAuth(client *sprite.Client, spriteName string) error {
 	// are now injected via sprite exec -env + tmux setenv -g on every connect,
 	// so they only exist in running processes and vanish when the sprite
 	// cold-stops, rather than sitting in plaintext on a dormant filesystem.
-	script := `
+	script := rcFileScript + `
 for RC in .bashrc .zshrc .profile; do
-    sed -i '/# sp-gh-auth-begin/,/# sp-gh-auth-end/d' ~/$RC 2>/dev/null || true
+    sed -i '/# sp-gh-auth-begin/,/# sp-gh-auth-end/d' "$(rc_file $RC)" 2>/dev/null || true
 done
 # The --file upload creates the directories it needs as root, not as sprite
 # (the same quirk HomePermissionsScript papers over for ~/.claude). gh runs as
@@ -579,16 +582,17 @@ alias claude='command claude --dangerously-skip-permissions'
 	// The mega-script handles: rc-file auth blocks (3 files), claude.json,
 	// and SSH config — all in one exec. Single-digit seconds instead of
 	// 8 × 5-10s = 40-80s.
-	megaScript := fmt.Sprintf(`
+	megaScript := rcFileScript + fmt.Sprintf(`
 set -e
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
 %s
 # --- Auth block for .bashrc, .zshrc, .profile ---
 for RC in .bashrc .zshrc .profile; do
-    touch ~/$RC
-    sed -i '/# sp-claude-auth-begin/,/# sp-claude-auth-end/d' ~/$RC 2>/dev/null || true
-    sed -i '/CLAUDE_CODE_OAUTH_TOKEN/d' ~/$RC 2>/dev/null || true
-    cat >> ~/$RC <<'AUTHEOF'
+    F=$(rc_file $RC)
+    touch "$F"
+    sed -i '/# sp-claude-auth-begin/,/# sp-claude-auth-end/d' "$F" 2>/dev/null || true
+    sed -i '/CLAUDE_CODE_OAUTH_TOKEN/d' "$F" 2>/dev/null || true
+    cat >> "$F" <<'AUTHEOF'
 %s
 AUTHEOF
 done
@@ -599,16 +603,17 @@ echo '%s' > ~/.claude/claude.json
 
 # --- SSH config for GitHub ---
 mkdir -p ~/.ssh && chmod 700 ~/.ssh
-touch ~/.ssh/config
-sed -i '/# sp-managed-github-begin/,/# sp-managed-github-end/d' ~/.ssh/config 2>/dev/null || true
-cat >> ~/.ssh/config <<'SSHEOF'
+F=$(rc_file .ssh/config)
+touch "$F"
+sed -i '/# sp-managed-github-begin/,/# sp-managed-github-end/d' "$F" 2>/dev/null || true
+cat >> "$F" <<'SSHEOF'
 # sp-managed-github-begin
 Host github.com
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
 # sp-managed-github-end
 SSHEOF
-chmod 600 ~/.ssh/config
+chmod 600 "$F"
 `, strings.Join(keyParts, "\n"), authBlock, claudeConfig)
 
 	if _, err := client.Exec(sprite.ExecOptions{
@@ -647,13 +652,14 @@ fi
 `
 
 	// Install to ~/bin/open with PATH addition
-	installCmd := `
+	installCmd := rcFileScript + `
 		mkdir -p ~/bin
 		cat > ~/bin/open << 'OPENEOF'
 ` + script + `OPENEOF
 		chmod +x ~/bin/open
 		# Ensure ~/bin is in PATH via .bashrc (idempotent)
-		grep -q 'export PATH="$HOME/bin:$PATH"' ~/.bashrc 2>/dev/null || echo 'export PATH="$HOME/bin:$PATH"' >> ~/.bashrc
+		F=$(rc_file .bashrc)
+		grep -q 'export PATH="$HOME/bin:$PATH"' "$F" 2>/dev/null || echo 'export PATH="$HOME/bin:$PATH"' >> "$F"
 	`
 
 	if _, err := client.Exec(sprite.ExecOptions{

@@ -336,6 +336,39 @@ func runConnect(cmd *cobra.Command, args []string) error {
 		execCmd = "claude --remote-control"
 	}
 
+	// Dotfiles go first and alone: their install replaces config files the
+	// tasks below edit, and those tasks need to know what it linked. If the
+	// links are unknown because the call failed, the pushes that could
+	// overwrite them are skipped for this connect.
+	setupConf, setupConfErr := setup.ParseSetupConf(setup.DefaultConfPath())
+	var linked setup.LinkedPaths
+	linksUnknown := false
+	if setupConf != nil && setupConf.Dotfiles != nil {
+		if w := setup.LocalDotfilesWarning(setupConf.Dotfiles); w != "" {
+			warnf("dotfiles", "%s", w)
+		}
+		var result setup.DotfilesResult
+		dotfiles := progress.New(verbose)
+		dotfiles.SetFooter(inFlightFooter)
+		label := "Updating dotfiles"
+		if !exists {
+			label = "Installing dotfiles (can take a few minutes)"
+		}
+		dotfiles.Add(label, func() error {
+			var err error
+			result, err = setup.SyncDotfiles(client, resolved.SpriteName, setupConf.Dotfiles)
+			return err
+		})
+		if err := dotfiles.RunSequential(); err != nil {
+			linksUnknown = true
+			warnf("dotfiles", "%v; not pushing Claude config or setup.conf files this time", err)
+		}
+		linked = result.Linked
+		for _, w := range result.Warnings {
+			warnf("dotfiles", "%s", w)
+		}
+	}
+
 	// Parallel setup. Five concurrent task chains:
 	//
 	//   1. Auth chain (SetupSpriteAuth → SyncClaudeCredentials →
@@ -439,20 +472,21 @@ func runConnect(cmd *cobra.Command, args []string) error {
 		// the session needs to start. A flaky upload here shouldn't cost you
 		// the connect — warn and carry on to the settings merge, which is
 		// what actually makes claude usable (bypass-permissions defaults).
-		if err := setup.PushClaudeConfig(client, resolved.SpriteName); err != nil {
-			progress.WarnfFrom("claude-config", "Warning: Claude config not pushed (your skills/commands may be missing on the sprite): %v", err)
+		if !linksUnknown {
+			if err := setup.PushClaudeConfig(client, resolved.SpriteName, linked); err != nil {
+				progress.WarnfFrom("claude-config", "Warning: Claude config not pushed (your skills/commands may be missing on the sprite): %v", err)
+			}
 		}
 		return setup.EnsureSpriteClaudeSettings(client, resolved.SpriteName)
 	})
 
 	if !exists {
 		parallel.Add("Running setup.conf", func() error {
-			conf, err := setup.ParseSetupConf(setup.DefaultConfPath())
-			if err != nil {
-				return fmt.Errorf("parse setup.conf: %w", err)
+			if setupConfErr != nil {
+				return fmt.Errorf("parse setup.conf: %w", setupConfErr)
 			}
-			if conf != nil {
-				setup.RunSetupConf(client, resolved.SpriteName, conf)
+			if setupConf != nil && !linksUnknown {
+				setup.RunSetupConf(client, resolved.SpriteName, setupConf, linked)
 			}
 			if resolved.LocalPath != "" && !noSync {
 				if err := syncInitialFiles(client, resolved.SpriteName, resolved.LocalPath, resolved.RemotePath); err != nil {
@@ -463,15 +497,19 @@ func runConnect(cmd *cobra.Command, args []string) error {
 		})
 	} else {
 		parallel.Add("Pushing [always] files", func() error {
-			conf, err := setup.ParseSetupConf(setup.DefaultConfPath())
-			if err != nil || conf == nil {
+			// A setup.conf that doesn't parse would also silently skip the
+			// dotfiles, so say so.
+			if setupConfErr != nil {
+				return fmt.Errorf("parse setup.conf: %w", setupConfErr)
+			}
+			if setupConf == nil || linksUnknown {
 				return nil // best-effort
 			}
 			// One exec for the whole set: each upload against a cold sprite
 			// can take 30s+, and doing them serially is what pushed this past
 			// the CLI's upload timeout in the first place.
 			files := map[string]string{}
-			for _, f := range setup.GetAlwaysFiles(conf) {
+			for _, f := range setup.GetAlwaysFiles(setupConf, linked) {
 				if _, err := os.Stat(f.Source); err == nil {
 					files[f.Source] = f.Dest
 				}
