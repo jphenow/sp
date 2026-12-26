@@ -269,6 +269,11 @@ sp t3 pair jphenow/sp --ssh             # desktop app: SSH settings, no code
 
 Targets are the same ones `sp` itself takes: `.`, `owner/repo`, or a sprite name.
 
+Setup also installs or updates Claude Code's native build in `~/.local/bin`
+before it starts T3. Upgrading T3 doesn't upgrade Claude, and without a native
+build T3 runs the older copy baked into the sprite image. A `~/.local/bin/claude`
+that isn't a native install is left alone.
+
 Both paths reach the sprite over a connection the sprite dials *out*, so neither
 needs port forwarding and neither exposes anything on the sprite's own URL.
 Neither can wake a sleeping sprite either — that takes a relay; see [Waking a

@@ -349,3 +349,57 @@ func ReportClaudeLauncherRepair(out []byte) {
 		}
 	}
 }
+
+// nativeClaudeScript returns a script that leaves ~/.local/bin/claude as an
+// up-to-date native install, and prints what `claude --version` then says.
+//
+// It installs with whichever claude the sprite already has, or updates the
+// native build when there is one. A launcher that is neither native nor the
+// image's pinned build was put there by someone, so it is left alone. The
+// repair runs after the install because `claude install` may not replace a
+// launcher aimed at the pinned build.
+func nativeClaudeScript() string {
+	return `
+L="$HOME/.local/bin/claude"
+native() {
+  case "$(readlink "$L")" in
+    */.local/share/claude/versions/*) [ -x "$L" ] ;;
+    *) false ;;
+  esac
+}
+if native; then
+  "$L" update || exit 1
+else
+  if [ -e "$L" ] || [ -L "$L" ]; then
+    case "$(readlink "$L")" in
+      */.local/share/claude/versions/*|*/.local/share/sprite-agents/claude/*) ;;
+      *) echo "$L is not a native install; leaving it alone"; exit 0 ;;
+    esac
+  fi
+  # sp aliases claude in ~/.profile, and command -v would print the alias.
+  unalias claude 2>/dev/null
+  C=$(command -v claude) || { echo "no claude on PATH to install from"; exit 1; }
+  "$C" install latest || exit 1
+fi
+` + claudeLauncherRepairScript() + `
+native || { echo "$L is still not a native install"; exit 1; }
+"$L" --version
+`
+}
+
+// EnsureNativeClaude installs or updates the native Claude Code build on the
+// sprite and returns the last line the script printed, normally the version.
+//
+// It downloads a build, so it belongs in attended setup rather than on the
+// connect path.
+func EnsureNativeClaude(client *sprite.Client, spriteName, org string) (string, error) {
+	out, err := client.Exec(sprite.ExecOptions{
+		Sprite: spriteName, Org: org,
+		Command: []string{"sh", "-lc", nativeClaudeScript()},
+	})
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		return "", fmt.Errorf("installing Claude Code on %s: %w\n%s", spriteName, err, text)
+	}
+	return text[strings.LastIndex(text, "\n")+1:], nil
+}
