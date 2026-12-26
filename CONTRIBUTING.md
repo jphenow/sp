@@ -32,7 +32,7 @@ You need the Go version in `go.mod` (1.25.5), plus the `sprite` CLI, Mutagen and
 |------|----------|
 | `main.go` | Calls `cmd.Execute()` and prints any returned error |
 | `cmd/` | Cobra commands, one file per command. `root.go` maps `sp <target>` to `connect`; `connect.go` is the connect flow and session handling; `keepalive.go` has the hold heartbeat (keep-awake on Sprites 2, Tasks API on classic sprites) used by holds, `--keep-warm`, `keepalive` and `rc`. |
-| `internal/setup/` | Target resolution (`resolve.go`), credential and config pushes (`auth.go`, `claude_config.go`), `setup.conf` parsing and execution (`config.go`), batched uploads with retry (`upload.go`) |
+| `internal/setup/` | Target resolution (`resolve.go`), credential and config pushes (`auth.go`, `claude_config.go`), `setup.conf` parsing and execution (`config.go`), the dotfiles clone (`dotfiles.go`), batched uploads with retry (`upload.go`) |
 | `internal/sprite/` | Wrapper around the `sprite` CLI, plus call tracing (`trace.go`) and debug-log stall analysis (`dialgap.go`) |
 | `internal/progress/` | The multi-task progress display used during connect |
 | `internal/daemon/` | Background daemon (Unix socket JSON RPC), its client, and the sync/proxy health monitor |

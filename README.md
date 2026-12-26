@@ -84,14 +84,15 @@ which organization you are pointed at before anything else.
 ### What a connect does
 
 1. Checks whether the sprite exists, creating it if not, then probes it until it answers (up to 3 minutes; a cold sprite takes about 30s to wake).
-2. Runs setup in parallel:
+2. If `setup.conf` has a [`[dotfiles]`](#dotfiles) section, clones or fast-forwards that repo on the sprite.
+3. Runs setup in parallel:
    - **Auth**: SSH key and a GitHub `Host` entry in `~/.ssh/config`; Claude credentials (see below); gh `config.yml`; a `~/bin/open` wrapper; and for `owner/repo` targets, `git clone --recurse-submodules`.
    - **Git**: your `user.name` / `user.email`, a `git@github.com:` to `https://github.com/` rewrite, and a credential helper that reads `GH_TOKEN`.
-   - **Claude config**: allowlisted entries from `~/.claude/` (`CLAUDE.md`, `settings.json`, `settings.local.json`, `keybindings.json`, `statusline-command.sh`, `commands`, `skills`, `plugins`, `agents`, `marketplace(s)`) and bypass-permissions defaults in the sprite's `settings.json`. Session state (`projects`, `history.jsonl`, and so on) is never pushed.
+   - **Claude config**: allowlisted entries from `~/.claude/` (`CLAUDE.md`, `settings.json`, `settings.local.json`, `keybindings.json`, `statusline-command.sh`, `commands`, `skills`, `plugins`, `agents`, `marketplace(s)`) and bypass-permissions defaults in the sprite's `settings.json`. Session state (`projects`, `history.jsonl`, and so on) is never pushed. Entries your dotfiles link are skipped.
    - **setup.conf**: on a new sprite, all of `~/.config/sprite/setup.conf` plus an initial upload of the local directory; on an existing sprite, only `[always]` files.
-3. Registers the sprite with the daemon, which starts file sync.
-4. Starts a hold that keeps the sprite Active while the session lives (see [Keeping a sprite awake](#keeping-a-sprite-awake)).
-5. Reattaches to the sprite's existing tmux session if there is one, otherwise creates one named after `--name` or the command (`bash` by default) in the remote path.
+4. Registers the sprite with the daemon, which starts file sync.
+5. Starts a hold that keeps the sprite Active while the session lives (see [Keeping a sprite awake](#keeping-a-sprite-awake)).
+6. Reattaches to the sprite's existing tmux session if there is one, otherwise creates one named after `--name` or the command (`bash` by default) in the remote path.
 
 A failed setup task prints a warning with its full error and the connect continues to the shell. A progress display shows each task; calls to the sprite CLI that have been running for 3s or more are listed live beneath it.
 
@@ -532,6 +533,29 @@ When it runs:
 | `sp setup --all` or `U` in the TUI | The same, for every tracked sprite with status `running` |
 
 Editing `setup.conf` does not by itself cause anything to re-run.
+
+### Dotfiles
+
+```ini
+[dotfiles]
+# owner/repo on GitHub, or any git URL
+repo = you/dotfiles
+# Optional; this is the default
+path = ~/.dotfiles
+# Optional; runs in the clone with sh -c
+install = script/install
+```
+
+- **First connect:** clones the repo and runs `install` once, with no terminal attached. A failed install is retried on the next connect; its output is in `.git/sp-install.log` inside the clone.
+- **Every later connect, and `sp setup`:** fetches and fast-forwards. `install` does not run again, so linked files are current but new links or packages need you to run it on the sprite.
+- Uncommitted or unpushed work in the clone is never overwritten. `sp` warns about it, and about the same in your local copy at that path, since sprites only get what's pushed.
+
+Dotfiles normally replace config files with symlinks into the clone, so `sp` works around them:
+
+- `[files]` entries and `~/.claude` entries that are links into the clone aren't pushed.
+- Lines `sp` adds to `.zshrc`, `.bashrc`, `.profile` and `.ssh/config` go to `<file>.local` when the file is a link that reads its `.local` (such as `source ~/.zshrc.local`). A link that doesn't is replaced by a copy.
+- `~/.claude/settings.json` gets sprite-only settings, so a link there is replaced by a copy. Better to have your install leave it alone.
+- `[commands]` that append to a linked file would edit the clone. Move those lines into your dotfiles.
 
 ---
 
