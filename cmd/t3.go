@@ -229,6 +229,18 @@ func runT3Setup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// T3 runs the first claude on its PATH, which it reads from a login shell
+	// once, when it starts. ~/.profile only adds ~/.local/bin if the directory
+	// exists by then; without it the older build baked into the image wins, so
+	// this has to come before the service. That build still works, so failing
+	// to replace it is a warning.
+	fmt.Println("Updating Claude Code...")
+	if version, err := setup.EnsureNativeClaude(client, spriteName, globalOrg); err != nil {
+		fmt.Printf("Warning: T3 may run an older Claude Code: %v\n", err)
+	} else {
+		fmt.Println(version)
+	}
+
 	// Stop whatever owns the data directory: the service if one exists, plus
 	// any server started by hand over SSH, which the service does not know
 	// about and which would otherwise hold the lock.
